@@ -1340,13 +1340,13 @@ class MainWindow(QWidget):
                 ("cpu_mhz", "CPU 频率", 4000),
                 ("mobo", "主板温度", 100), ("fan", "CPU 风扇", 3000),
                 ("mem", "内存占用", 100),
-                ("vram", "显存占用", 100), ("disk", "磁盘已用", 100)]
+                ("uptime", "开机时长", 86400), ("disk", "磁盘已用", 100)]
         right = [("gpu_util", "GPU 占用", 100), ("gpu_temp", "GPU 温度", 100),
-                 ("gpu_fan", "GPU 风扇", 100), ("gpu_power", "GPU 功耗", 150),
-                 ("gpu_clock", "GPU 核心频率", 2000),
-                 ("uptime", "开机时长", 86400), ("fps", "渲染帧率", 60)]
+                 ("gpu_fan", "GPU 风扇", 100), ("gpu_power", "GPU 功耗", 300),
+                 ("gpu_clock", "GPU 核心频率", 3000),
+                 ("vram", "显存占用", 100), ("fps", "渲染帧率", 60)]
         # 15 项全部带状态条：第三列就是条的量程，占用/温度类 0–100，
-        # 频率 0–4000 MHz、风扇 0–3000 RPM、GPU 功耗 0–150 W、核心频率 0–2000 MHz、
+        # 频率 0–4000 MHz、风扇 0–3000 RPM、GPU 功耗 0–300 W、核心频率 0–3000 MHz、
         # 开机时长按最近 24 小时算进度，条长和右边的数值一一对应
         hrow = QHBoxLayout()
         hrow.setSpacing(30)
@@ -1395,7 +1395,9 @@ class MainWindow(QWidget):
         row2.addWidget(self.btn_hwmon)
         outer.addLayout(row2)
         note = QLabel("数据每 1.5 秒刷新一次；CPU 温度 / 主板温度 / 风扇转速由内核驱动读取，"
-                      "需要「启用温度监控」授权一次（管理员），之后开机自动生效。")
+                      "需要「启用温度监控」授权一次（管理员），之后开机自动生效；"
+                      "显卡温度 / 风扇 / 功耗按品牌取数（Intel IGCL、NVIDIA nvidia-smi），"
+                      "占用与显存走系统性能计数器，换显卡也会自动识别。")
         note.setObjectName("muted")
         self.lbl_note_mon = note
         outer.addWidget(note)
@@ -5128,16 +5130,20 @@ class MainWindow(QWidget):
         sy = snap.get("sys") or {}
         cpu = sy.get("cpu")
         memv = sy.get("mem")
-        gpu = sy.get("gpu")
+        gpu = sy.get("gpu") or {}
         self._set_bar("cpu", cpu, "—" if cpu is None else "%.0f%%" % cpu)
         self._set_bar("mem", memv, "—" if memv is None else "%.0f%%" % memv)
-        self._set_bar("gpu_util", gpu["util"] if gpu else 0,
-                      "%.0f%%" % gpu["util"] if gpu else "不可用")
-        self._set_bar("gpu_temp", gpu["temp"] if gpu else 0,
-                      "%.0f°C" % gpu["temp"] if gpu else "不可用")
-        vr = (gpu["vram_used"] / max(1.0, gpu["vram_total"]) * 100) if gpu else 0
-        self._set_bar("vram", vr, ("%.0f / %.0f MB" % (gpu["vram_used"], gpu["vram_total"]))
-                      if gpu else "不可用")
+        _gu = gpu.get("util")
+        self._set_bar("gpu_util", _gu or 0, "%.0f%%" % _gu if _gu is not None else "不可用")
+        _gt = gpu.get("temp")
+        self._set_bar("gpu_temp", _gt or 0, "%.0f°C" % _gt if _gt is not None else "不可用")
+        _vu, _vt = gpu.get("vram_used"), gpu.get("vram_total")
+        if _vu is not None and _vt:
+            vr = _vu / max(1.0, _vt) * 100
+            vtxt = "%.0f / %.0f MB" % (_vu, _vt)
+        else:
+            vr, vtxt = 0, "不可用"
+        self._set_bar("vram", vr, vtxt)
         self._set_bar("fps", snap["fps"], "%.1f" % snap["fps"])
 
         mhz = sy.get("mhz")
@@ -5171,14 +5177,21 @@ class MainWindow(QWidget):
                     self.lbl_note_mon.setText(
                         "数据每 1.5 秒刷新一次；CPU 温度 / 主板温度 / 风扇转速由内核驱动读取，"
                         "需要「启用温度监控」授权一次（管理员），之后开机自动生效。")
-        self._set_bar("gpu_fan", gpu.get("fan") if gpu and gpu.get("fan") is not None else 0,
-                      "%.0f%%" % gpu["fan"] if gpu and gpu.get("fan") is not None else "不可用")
-        self._set_bar("gpu_power", (gpu.get("power") if gpu and gpu.get("power") is not None else 0),
-                      ("%.0f W" % gpu["power"]) if gpu and gpu.get("power") is not None
-                      else "不可用")
-        self._set_bar("gpu_clock", (gpu.get("clock") if gpu and gpu.get("clock") is not None else 0),
-                      ("%.0f MHz" % gpu["clock"]) if gpu and gpu.get("clock") is not None
-                      else "不可用")
+        # GPU 风扇：Intel 走 IGCL 给转速（RPM），NVIDIA 走 nvidia-smi 给百分比
+        _gf, _gp = gpu.get("fan"), gpu.get("fan_pct")
+        _gunit = gpu.get("fan_unit") or "%"
+        if _gf is None:
+            self._set_bar("gpu_fan", 0, "不可用")
+        elif _gunit == "rpm":
+            # 进度条按 3000 RPM 满格（常见独显风扇上限），有百分比就优先用百分比
+            barv = _gp if _gp is not None else min(100.0, _gf / 30.0)
+            self._set_bar("gpu_fan", barv, "%.0f RPM" % _gf)
+        else:
+            self._set_bar("gpu_fan", _gf, "%.0f%%" % _gf)
+        _gpow = gpu.get("power")
+        self._set_bar("gpu_power", _gpow or 0, ("%.0f W" % _gpow) if _gpow is not None else "不可用")
+        _gclk = gpu.get("clock")
+        self._set_bar("gpu_clock", _gclk or 0, ("%.0f MHz" % _gclk) if _gclk is not None else "不可用")
         dk = sy.get("disk")
         self._set_bar("disk", dk["used_pct"] if dk else 0,
                       ("%.0f%% · 剩 %.0f GB" % (dk["used_pct"], dk["free_gb"])) if dk else "—")
@@ -5192,10 +5205,17 @@ class MainWindow(QWidget):
         if hasattr(self, "lbl_spec"):
             info = pcctl.static_info()
             if info.get("cpu"):
-                self.lbl_spec.setText("CPU %s（%s 线程）· 内存 %s×%sGB @%sMHz · %s"
-                                      % (info.get("cpu", "?"), info.get("cores", "?"),
-                                         info.get("memcount", "?"), info.get("memgb", "?"),
-                                         info.get("memspeed", "?"), info.get("board", "?")))
+                _txt = ("CPU %s（%s 线程）· 内存 %s×%sGB @%sMHz · %s"
+                        % (info.get("cpu", "?"), info.get("cores", "?"),
+                           info.get("memcount", "?"), info.get("memgb", "?"),
+                           info.get("memspeed", "?"), info.get("board", "?")))
+                _gn = str(gpu.get("name") or "")
+                for _t in ("(R)", "(TM)", "(r)", "(tm)", "Graphics", "NVIDIA GeForce"):
+                    _gn = _gn.replace(_t, "")
+                _gn = " ".join(_gn.split())
+                if _gn:
+                    _txt += " · " + _gn
+                self.lbl_spec.setText(_txt)
         self._sync_fan_ui(hw)
         self._fan_apply_saved_once(hw)
         self._on_fan_curve_tick()
@@ -5216,7 +5236,7 @@ class MainWindow(QWidget):
         elif lv.get("mode") == "screen":
             self.lbl_mic.setText("分区取色 %s" % ("开" if lv.get("split") else "关"))
         elif lv.get("mode") == "temp":
-            t = (gpu["temp"] if gpu else None)
+            t = gpu.get("temp")
             self.lbl_mic.setText("GPU %s" % ("%.0f°C" % t if t else "温度不可用"))
         else:
             self.lbl_mic.setText("")
@@ -5498,7 +5518,7 @@ def _asset_path(name):
     return os.path.join(BASE_DIR, "assets", name)
 
 
-ABOUT_VERSION = "1.6.9"
+ABOUT_VERSION = "1.7.0"
 ABOUT_FEATS = [
     "6 套皮肤，页脚下拉即换：ROG 红黑 / 冰川蓝 / 星云紫 / 翡翠绿 / 琥珀橙 / 极简钢灰",
     "5 路独立特效 + 总亮度 / 总速度 / 联排 / 帧率；6 个情景模式一键换整套风格；灯效轮播、过热守护",

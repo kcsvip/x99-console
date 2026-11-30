@@ -8,7 +8,8 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
-using Microsoft.Win32;
+using Microsoft.Win32;
+using System.Threading;
 
 namespace LightDeckSetup
 {
@@ -18,7 +19,7 @@ namespace LightDeckSetup
         public const string AppTitle = "X99 控制台 · ARGB 灯效控制台";
         public const string AppExe = "X99控制台.exe";
         public const string UninstExe = "卸载X99控制台.exe";
-        public const string AppVersion = "1.6.9";
+        public const string AppVersion = "1.7.0";
         public const string Publisher = "自用 · 为本机精粤 X99M GAMING D3/ARGB 主板编写";
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\X99控制台";
 
@@ -348,104 +349,184 @@ namespace LightDeckSetup
         }
     }
 
+    // ---------------------------------------------------------------- 环境检测
+    class EnvItem
+    {
+        public string Name;
+        public string Value;
+        public Color Tint;
+
+        public EnvItem(string name, string value, Color tint)
+        {
+            Name = name;
+            Value = value;
+            Tint = tint;
+        }
+    }
+
     class SetupForm : Form
     {
+        static readonly Color CText = Color.FromArgb(232, 239, 250);
+        static readonly Color CMuted = Color.FromArgb(125, 139, 160);
+        static readonly Color COk = Color.FromArgb(52, 211, 153);
+        static readonly Color CWarn = Color.FromArgb(251, 191, 36);
+        static readonly Color CBad = Color.FromArgb(239, 68, 68);
+        static readonly Color CAccent = Color.FromArgb(34, 211, 238);
+        static readonly Color CField = Color.FromArgb(28, 34, 46);
+        static readonly Color CLine = Color.FromArgb(60, 72, 92);
+
         TextBox _path;
         CheckBox _desktop, _startMenu, _autoStart, _runAfter;
         Button _install, _browse, _cancel;
         Label _status;
         ProgressBar _bar;
+        Panel _env;
+        Label[] _envName = new Label[6];
+        Label[] _envVal = new Label[6];
+        LinkLabel _redetect;
+        bool _busy;
 
         public SetupForm()
         {
-            Text = Program.AppName + " 安装程序";
-            ClientSize = new Size(600, 396);
+            Text = Program.AppName + " 安装向导";
+            ClientSize = new Size(620, 592);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(18, 22, 30);
-            ForeColor = Color.FromArgb(232, 239, 250);
+            ForeColor = CText;
             Font = new Font("Microsoft YaHei UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             Label title = new Label();
             title.Text = "X99 控制台";
             title.Font = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(34, 211, 238);
-            title.SetBounds(28, 22, 300, 44);
+            title.ForeColor = CAccent;
+            title.SetBounds(28, 20, 320, 44);
 
             Label sub = new Label();
-            sub.Text = "ARGB 灯效控制台 · 桌面客户端 + 托盘常驻";
-            sub.ForeColor = Color.FromArgb(125, 139, 160);
-            sub.SetBounds(30, 66, 520, 20);
+            sub.Text = "ARGB 灯效控制台 · 桌面客户端 + 托盘常驻 · v" + Program.AppVersion;
+            sub.ForeColor = CMuted;
+            sub.SetBounds(30, 64, 520, 20);
 
             Label sub2 = new Label();
             sub2.Text = "5 路 ARGB 5V3 排针 · 12 个软件特效 · 18 个硬件灯效 · 不需要浏览器、不需要厂家软件";
-            sub2.ForeColor = Color.FromArgb(125, 139, 160);
-            sub2.SetBounds(30, 88, 560, 20);
+            sub2.ForeColor = CMuted;
+            sub2.SetBounds(30, 86, 560, 20);
+
+            Label envTitle = new Label();
+            envTitle.Text = "环境检测";
+            envTitle.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            envTitle.ForeColor = CAccent;
+            envTitle.SetBounds(30, 116, 120, 20);
+
+            _redetect = new LinkLabel();
+            _redetect.Text = "重新检测";
+            _redetect.LinkColor = CMuted;
+            _redetect.ActiveLinkColor = CAccent;
+            _redetect.LinkBehavior = LinkBehavior.HoverUnderline;
+            _redetect.TextAlign = ContentAlignment.MiddleRight;
+            _redetect.SetBounds(500, 116, 90, 20);
+            _redetect.LinkClicked += delegate { RunDetect(); };
+
+            _env = new Panel();
+            _env.SetBounds(30, 140, 560, 180);
+            _env.BackColor = Color.FromArgb(24, 29, 39);
+            _env.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(48, 58, 76)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _env.Width - 1, _env.Height - 1);
+            };
+            for (int i = 0; i < 6; i++)
+            {
+                _envName[i] = new Label();
+                _envName[i].ForeColor = CMuted;
+                _envName[i].SetBounds(14, 10 + i * 27, 88, 22);
+                _envVal[i] = new Label();
+                _envVal[i].ForeColor = CText;
+                _envVal[i].AutoEllipsis = true;
+                _envVal[i].SetBounds(108, 10 + i * 27, 440, 22);
+                _env.Controls.Add(_envName[i]);
+                _env.Controls.Add(_envVal[i]);
+            }
 
             Label lblDir = new Label();
             lblDir.Text = "安装位置";
-            lblDir.SetBounds(30, 132, 80, 22);
+            lblDir.SetBounds(30, 332, 80, 22);
 
             _path = new TextBox();
             _path.Text = Program.DefaultDir();
-            _path.SetBounds(30, 156, 448, 24);
-            _path.BackColor = Color.FromArgb(28, 34, 46);
-            _path.ForeColor = Color.FromArgb(232, 239, 250);
+            _path.SetBounds(30, 356, 440, 24);
+            _path.BackColor = CField;
+            _path.ForeColor = CText;
             _path.BorderStyle = BorderStyle.FixedSingle;
 
             _browse = new Button();
             _browse.Text = "浏览…";
-            _browse.SetBounds(486, 155, 84, 26);
+            _browse.SetBounds(480, 355, 84, 26);
             _browse.FlatStyle = FlatStyle.Flat;
-            _browse.FlatAppearance.BorderColor = Color.FromArgb(60, 72, 92);
-            _browse.BackColor = Color.FromArgb(28, 34, 46);
+            _browse.FlatAppearance.BorderColor = CLine;
+            _browse.BackColor = CField;
             _browse.ForeColor = Color.FromArgb(200, 214, 232);
+            _browse.Cursor = Cursors.Hand;
             _browse.Click += delegate
             {
                 FolderBrowserDialog d = new FolderBrowserDialog();
                 d.Description = "选择安装目录";
                 d.SelectedPath = _path.Text;
-                if (d.ShowDialog(this) == DialogResult.OK) _path.Text = d.SelectedPath;
+                if (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    _path.Text = d.SelectedPath;
+                    RunDetect();
+                }
             };
 
-            _desktop = MakeCheck("创建桌面快捷方式", true, 30, 196);
-            _startMenu = MakeCheck("添加到开始菜单", true, 30, 222);
-            _autoStart = MakeCheck("开机自动启动（登录后静默在托盘运行，按上次配置还原灯效）", false, 30, 248);
-            _runAfter = MakeCheck("安装完成后立即运行", true, 30, 274);
+            _desktop = MakeCheck("创建桌面快捷方式", true, 30, 392);
+            _startMenu = MakeCheck("添加到开始菜单", true, 30, 418);
+            _autoStart = MakeCheck("开机自动启动（登录后静默在托盘运行，按上次配置还原灯效）", false, 30, 444);
+            _runAfter = MakeCheck("安装完成后立即运行", true, 30, 470);
 
             _bar = new ProgressBar();
-            _bar.SetBounds(30, 312, 540, 6);
+            _bar.SetBounds(30, 506, 560, 6);
             _bar.Style = ProgressBarStyle.Marquee;
             _bar.MarqueeAnimationSpeed = 0;
             _bar.Visible = false;
 
             _status = new Label();
             _status.Text = "";
-            _status.ForeColor = Color.FromArgb(125, 139, 160);
-            _status.SetBounds(30, 322, 540, 20);
+            _status.ForeColor = CMuted;
+            _status.SetBounds(30, 514, 560, 20);
 
             _cancel = new Button();
-            _cancel.Text = "取消";
-            _cancel.SetBounds(400, 350, 84, 32);
+            _cancel.Text = "退出";
+            _cancel.SetBounds(400, 546, 84, 32);
             _cancel.FlatStyle = FlatStyle.Flat;
-            _cancel.FlatAppearance.BorderColor = Color.FromArgb(60, 72, 92);
-            _cancel.BackColor = Color.FromArgb(28, 34, 46);
+            _cancel.FlatAppearance.BorderColor = CLine;
+            _cancel.BackColor = CField;
             _cancel.ForeColor = Color.FromArgb(200, 214, 232);
+            _cancel.Cursor = Cursors.Hand;
             _cancel.Click += delegate { Close(); };
 
             _install = new Button();
-            _install.Text = "安 装";
-            _install.SetBounds(494, 350, 84, 32);
+            _install.Text = "开始安装";
+            _install.SetBounds(492, 546, 116, 32);
             _install.FlatStyle = FlatStyle.Flat;
-            _install.FlatAppearance.BorderColor = Color.FromArgb(34, 211, 238);
+            _install.FlatAppearance.BorderColor = CAccent;
             _install.BackColor = Color.FromArgb(22, 60, 74);
             _install.ForeColor = Color.FromArgb(223, 246, 255);
+            _install.Cursor = Cursors.Hand;
             _install.Click += delegate { DoInstall(); };
 
-            Controls.AddRange(new Control[] { title, sub, sub2, lblDir, _path, _browse,
-                _desktop, _startMenu, _autoStart, _runAfter, _bar, _status, _cancel, _install });
+            Controls.AddRange(new Control[] { title, sub, sub2, envTitle, _redetect, _env,
+                lblDir, _path, _browse, _desktop, _startMenu, _autoStart, _runAfter,
+                _bar, _status, _cancel, _install });
+
+            Shown += delegate { RunDetect(); };
+
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (_busy) e.Cancel = true;
+            };
         }
 
         CheckBox MakeCheck(string text, bool value, int x, int y)
@@ -458,41 +539,269 @@ namespace LightDeckSetup
             return c;
         }
 
+        // ------------------------------------------------------------ 环境检测
+        void RunDetect()
+        {
+            _redetect.Enabled = false;
+            for (int i = 0; i < 6; i++)
+            {
+                _envName[i].Text = "";
+                _envVal[i].Text = "检测中…";
+                _envVal[i].ForeColor = CMuted;
+            }
+            string dir = _path.Text.Trim();
+            if (dir.Length == 0) dir = Program.DefaultDir();
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                EnvItem[] items = null;
+                try { items = DetectEnv(dir); }
+                catch { }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        for (int i = 0; i < 6; i++)
+                        {
+                            if (items != null && i < items.Length && items[i] != null)
+                            {
+                                _envName[i].Text = items[i].Name;
+                                _envVal[i].Text = items[i].Value;
+                                _envVal[i].ForeColor = items[i].Tint;
+                            }
+                            else
+                            {
+                                _envName[i].Text = "";
+                                _envVal[i].Text = "";
+                            }
+                        }
+                        _redetect.Enabled = true;
+                    });
+                }
+                catch { }
+            });
+        }
+
+        static string CleanGpuName(string n)
+        {
+            if (n == null) return "";
+            n = n.Replace("(R)", "").Replace("(TM)", "").Replace("(r)", "").Replace("(tm)", "");
+            n = n.Replace("NVIDIA GeForce ", "").Replace("Gaming Graphics", "Graphics");
+            n = n.Replace("  ", " ");
+            return n.Trim();
+        }
+
+        static bool IsVirtualGpu(string n)
+        {
+            string l = n.ToLowerInvariant();
+            string[] bad = new string[] { "virtual", "gameviewer", "remote display", "mirror",
+                "displaylink", "parsec", "todesk", "sunlogin", "向日葵", "basic display", "indirect" };
+            foreach (string b in bad)
+                if (l.IndexOf(b) >= 0) return true;
+            return false;
+        }
+
+        static EnvItem[] DetectEnv(string dir)
+        {
+            EnvItem[] r = new EnvItem[6];
+
+            // ---- 1 操作系统
+            string osName = "Windows";
+            bool win11 = false;
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    if (k != null)
+                    {
+                        string product = k.GetValue("ProductName") as string;
+                        string display = k.GetValue("DisplayVersion") as string;
+                        string build = k.GetValue("CurrentBuildNumber") as string;
+                        int b = 0;
+                        if (build != null) int.TryParse(build, out b);
+                        win11 = b >= 22000;
+                        if (product != null && product.Length > 0)
+                        {
+                            osName = product;
+                            if (win11) osName = osName.Replace("Windows 10", "Windows 11");
+                        }
+                        if (display != null && display.Length > 0) osName += " " + display;
+                    }
+                }
+            }
+            catch { }
+            bool x64 = Environment.Is64BitOperatingSystem;
+            r[0] = new EnvItem("系统", osName + (x64 ? " · 64 位" : " · 32 位"), x64 ? COk : CBad);
+
+            // ---- 2 安装权限
+            bool admin = false;
+            try
+            {
+                admin = new System.Security.Principal.WindowsPrincipal(
+                    System.Security.Principal.WindowsIdentity.GetCurrent())
+                    .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
+            catch { }
+            r[1] = admin
+                ? new EnvItem("安装权限", "管理员 · 装完即可直接启用温度监控", COk)
+                : new EnvItem("安装权限", "普通用户 · 装完首次启用温度监控会弹一次授权", CWarn);
+
+            // ---- 3 显卡（显示适配器类注册表项；过滤虚拟显示器，避免长串拼接）
+            string gpu = "";
+            int gpuCount = 0;
+            try
+            {
+                using (RegistryKey cls = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (cls != null)
+                    {
+                        foreach (string sub in cls.GetSubKeyNames())
+                        {
+                            if (sub.Length != 4) continue;
+                            using (RegistryKey d = cls.OpenSubKey(sub))
+                            {
+                                if (d == null) continue;
+                                string n = CleanGpuName(d.GetValue("DriverDesc") as string);
+                                if (n.Length == 0) continue;
+                                if (IsVirtualGpu(n)) continue;
+                                gpuCount++;
+                                if (gpu.Length == 0) gpu = n;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (gpuCount > 1) gpu += " 等 " + gpuCount + " 块";
+
+            string gl = gpu.ToLowerInvariant();
+            EnvItem gpuItem;
+            if (gpu.Length == 0)
+                gpuItem = new EnvItem("显卡", "未识别 · 不影响灯效，装好后可在系统监控页查看", CMuted);
+            else if (gl.IndexOf("nvidia") >= 0 || gl.IndexOf("geforce") >= 0)
+                gpuItem = new EnvItem("显卡", gpu + " · NVIDIA（nvidia-smi）", COk);
+            else if (gl.IndexOf("intel") >= 0)
+                gpuItem = new EnvItem("显卡", gpu + " · Intel（温度/风扇/功耗已支持）", COk);
+            else if (gl.IndexOf("amd") >= 0 || gl.IndexOf("radeon") >= 0)
+                gpuItem = new EnvItem("显卡", gpu + " · AMD（占用/显存可读，温度看驱动）", CWarn);
+            else
+                gpuItem = new EnvItem("显卡", gpu + " · 通用接口（占用/显存可读）", CWarn);
+            r[2] = gpuItem;
+
+            // ---- 4 主板
+            string board = "";
+            try
+            {
+                using (RegistryKey b = Registry.LocalMachine.OpenSubKey(
+                    @"HARDWARE\DESCRIPTION\System\BIOS"))
+                {
+                    if (b != null)
+                    {
+                        string man = (b.GetValue("BaseBoardManufacturer") as string) ?? "";
+                        string prod = (b.GetValue("BaseBoardProduct") as string) ?? "";
+                        board = (man + " " + prod).Trim();
+                    }
+                }
+            }
+            catch { }
+
+            string bl = board.ToLowerInvariant();
+            bool boardOk = bl.IndexOf("x99") >= 0 || bl.IndexOf("jginyue") >= 0;
+            EnvItem boardItem;
+            if (board.Length == 0)
+                boardItem = new EnvItem("主板", "未识别 · 灯效需要主板 5V3 ARGB 排针", CMuted);
+            else if (boardOk)
+                boardItem = new EnvItem("主板", board + " · 已适配", COk);
+            else
+                boardItem = new EnvItem("主板", board + " · 非精粤 X99，灯效可能不可用，监控照常", CWarn);
+            r[3] = boardItem;
+
+            // ---- 5 现有版本
+            string ver = null;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Program.AppName))
+                {
+                    if (k != null) ver = k.GetValue("DisplayVersion") as string;
+                }
+            }
+            catch { }
+            r[4] = (ver == null || ver.Length == 0)
+                ? new EnvItem("现有版本", "未安装 · 本次为全新安装", CMuted)
+                : new EnvItem("现有版本", "已安装 v" + ver + " · 本次覆盖升级，配置保留", CWarn);
+
+            // ---- 6 磁盘空间
+            long free = 0;
+            string drive = "C:\\";
+            try
+            {
+                string full = Path.GetFullPath(dir);
+                string root = Path.GetPathRoot(full);
+                if (root != null && root.Length > 0) drive = root;
+                free = new DriveInfo(drive).AvailableFreeSpace;
+            }
+            catch { }
+            double gb = free / 1073741824.0;
+            string freeTxt = drive + " 可用 " + gb.ToString("0.0") + " GB";
+            Color freeTint = gb < 0.6 ? CBad : (gb < 1.5 ? CWarn : COk);
+            if (gb < 1.5) freeTxt += " · 偏紧，建议留 2 GB 以上";
+            r[5] = new EnvItem("磁盘空间", freeTxt, freeTint);
+
+            return r;
+        }
+
+        // ------------------------------------------------------------ 安装
         void DoInstall()
         {
             string dir = _path.Text.Trim();
-            if (dir.Length == 0) { MessageBox.Show(this, "请选择安装位置。", "X99 控制台"); return; }
+            if (dir.Length == 0)
+            {
+                MessageBox.Show(this, "请选择安装位置。", Program.AppName);
+                return;
+            }
             if (File.Exists(Path.Combine(dir, Program.AppExe)))
             {
-                if (MessageBox.Show(this, "这个位置已经装了光控台，要覆盖安装吗？", "光控台",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (MessageBox.Show(this,
+                        "这个位置已经安装了 " + Program.AppName + "，要覆盖升级吗？\n\n" +
+                        "安装目录下的 data 文件夹（灯效、预设、风扇曲线、键盘灯配置）会原样保留。",
+                        Program.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
             }
+            _busy = true;
             _install.Enabled = false;
+            _install.Text = "正在安装…";
+            _cancel.Enabled = false;
             _bar.Visible = true;
             _bar.MarqueeAnimationSpeed = 30;
-            _status.Text = "正在安装…";
+            _status.ForeColor = CMuted;
+            _status.Text = "正在解压文件并创建快捷方式，请稍候…";
             Application.DoEvents();
             try
             {
                 Program.Install(dir, _desktop.Checked, _startMenu.Checked, _autoStart.Checked, _runAfter.Checked);
                 _bar.MarqueeAnimationSpeed = 0;
                 _bar.Visible = false;
-                _status.ForeColor = Color.FromArgb(52, 211, 153);
+                _status.ForeColor = COk;
                 _status.Text = "安装完成：" + dir;
                 MessageBox.Show(this, "安装完成。\n\n" +
                     "双击桌面的「X99 控制台」，或从开始菜单启动。\n" +
                     "窗口右上角 × 只是收进托盘；要退出用托盘右键「退出程序」。\n\n" +
-                    "装好后在软件界面底部可以直接勾选/取消「开机自启」。",
-                    "X99 控制台", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    "装好后可在「硬件与控制」页启用温度监控；界面底部可以直接勾选/取消「开机自启」。",
+                    Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Close();
             }
-            catch (Exception ex)
+            catch
             {
                 _bar.MarqueeAnimationSpeed = 0;
                 _bar.Visible = false;
+                _busy = false;
                 _install.Enabled = true;
-                _status.ForeColor = Color.FromArgb(239, 68, 68);
-                _status.Text = "安装失败：" + ex.Message;
+                _cancel.Enabled = true;
+                _install.Text = "开始安装";
+                _status.ForeColor = CBad;
+                _status.Text = "安装失败：文件被占用或没有写入权限，关闭杀毒软件后重试。";
             }
         }
     }

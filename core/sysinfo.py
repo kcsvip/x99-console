@@ -199,6 +199,54 @@ def _nvidia_smi():
             "name": parts[4], "fan": num(5), "power": num(6), "clock": num(7)}
 
 
+def _same_gpu(a, b):
+    """判断两个来源描述的是不是同一块卡（厂商一致 + 型号数字有交集）"""
+    if not a or not b:
+        return False
+    va = str(a.get("vendor") or "").strip().lower()
+    vb = str(b.get("vendor") or "").strip().lower()
+    if va and vb and va != vb:
+        return False
+
+    def nums(s):
+        s = str(s or "").replace("(", " ").replace(")", " ")
+        return set(t for t in s.split() if any(c.isdigit() for c in t))
+
+    na, nb = nums(a.get("name")), nums(b.get("name"))
+    if na and nb:
+        return bool(na & nb)
+    return str(a.get("name") or "") == str(b.get("name") or "")
+
+
+def _merge_gpu(nv, hw):
+    """合并两个来源的显卡数据。
+
+    - nvidia-smi：N 卡特有，功耗 / 风扇百分比最全
+    - hwmon 组件：Intel 走 IGCL，任何品牌走 DXGI + PDH（见 hwmon/GpuSampler.cs）
+    两边描述的是同一块卡时以 nvidia-smi 为准，空缺字段用 hwmon 补；
+    不是同一块卡（比如 NVIDIA 独显 + Intel 核显）则各用各的，优先 nvidia-smi。
+    """
+    if nv and hw and _same_gpu(nv, hw):
+        out = dict(nv)
+        for k, v in hw.items():
+            if out.get(k) is None:
+                out[k] = v
+        out["vendor"] = nv.get("vendor") or "NVIDIA"
+        out["fan_unit"] = nv.get("fan_unit") or "%"
+        return out
+    if nv:
+        out = dict(nv)
+        out.setdefault("vendor", "NVIDIA")
+        out["fan_unit"] = "%"
+        return out
+    if hw:
+        out = dict(hw)
+        if not out.get("fan_unit"):
+            out["fan_unit"] = "rpm" if (out.get("fan") or 0) > 120 else "%"
+        return out
+    return None
+
+
 def _fans(d):
     """每一路风扇的转速（按通道名，供风扇调速界面逐行显示）"""
     out = {}
@@ -273,7 +321,8 @@ class SysInfo:
                 "fan": fan, "ok": bool(d.get("ok")), "ts": d.get("ts"),
                 "superio": d.get("superio") or "",
                 "hwmon_mhz": d.get("cpu_mhz"), "hwmon_mhz_max": d.get("cpu_mhz_max"),
-                "fans": _fans(d), "controls": _controls(d)}
+                "fans": _fans(d), "controls": _controls(d),
+                "gpu": d.get("gpu"), "gpus": d.get("gpus") or []}
 
     def start(self):
         if self._t:
@@ -291,13 +340,13 @@ class SysInfo:
                 self.data["cpu"] = cpu_load()
                 self.data["mem"] = mem_load()
                 self.data["mhz"] = cpu_mhz()
-                g = _nvidia_smi()
-                if g:
+                hw = self._read_hwmon()
+                self.data["hw"] = hw
+                self.data["gpu"] = _merge_gpu(_nvidia_smi(), (hw or {}).get("gpu"))
+                if self.data["gpu"]:
                     self.has_gpu = True
-                self.data["gpu"] = g
                 self.data["fg"] = foreground_exe()
                 self.data["uptime"] = uptime_sec()
-                self.data["hw"] = self._read_hwmon()
                 if tick % 4 == 0:            # 磁盘信息不必每次查
                     self.data["disk"] = disk_info()
                 tick += 1

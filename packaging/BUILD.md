@@ -30,8 +30,11 @@ cd hwmon
   /reference:System.Memory.dll `
   /reference:System.Runtime.CompilerServices.Unsafe.dll `
   /reference:System.Threading.AccessControl.dll `
-  /out:X99硬件监控.exe HwMon.cs
+  /out:X99硬件监控.exe HwMon.cs GpuSampler.cs
 ```
+
+> `GpuSampler.cs` 负责显卡采集：DXGI 枚举适配器 + PDH 取占用/显存 + Intel IGCL（ControlLib.dll）取温度/风扇/频率/功耗，
+> 因此换任何品牌显卡都能出数；NVIDIA 卡另有 `nvidia-smi` 作为首选来源，由主程序合并。
 
 > 第三方 DLL 的归属与许可证见仓库根目录 `NOTICE.md`，分发时须随 exe 一起保留。
 

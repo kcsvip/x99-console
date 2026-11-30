@@ -178,7 +178,11 @@ static class HwMon
               .Append(",\"max\":").Append(k.Max.ToString("0.#", CultureInfo.InvariantCulture))
               .Append("}");
         }
-        sb.Append("]}");
+        sb.Append("]");
+        // 显卡：Intel 走 IGCL，其他品牌走 DXGI + PDH（见 GpuSampler.cs）
+        try { sb.Append(",").Append(GpuSampler.Json()); }
+        catch { sb.Append(",\"gpu\":null,\"gpus\":[]"); }
+        sb.Append("}");
         return sb.ToString();
     }
 
