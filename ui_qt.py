@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 X99 控制台 · Qt 原生界面（不依赖 HTML / WebView / 本地 HTTP 服务）
 
@@ -2359,6 +2359,10 @@ class MainWindow(QWidget):
         self.lbl_kb_model = QLabel("检测中…")
         self.lbl_kb_model.setObjectName("metric")
         c1.addWidget(self.lbl_kb_model)
+        self.lbl_kb_batt = QLabel("电量：—")
+        self.lbl_kb_batt.setObjectName("muted")
+        self.lbl_kb_batt.setToolTip("键盘每 5.5 秒主动上报一次电量，连上后约 6 秒内出数")
+        c1.addWidget(self.lbl_kb_batt)
         self.lbl_kb_conn = QLabel("连接方式：—")
         self.lbl_kb_conn.setObjectName("muted")
         c1.addWidget(self.lbl_kb_conn)
@@ -2640,6 +2644,8 @@ class MainWindow(QWidget):
         self.lbl_ms_conn = QLabel("通道：VID_A8A5 / PID_2255 / Page 0xFF01")
         self.lbl_ms_conn.setObjectName("muted")
         self.lbl_ms_conn.setWordWrap(True)
+        self.lbl_ms_conn.setToolTip("这把鼠标本体和 2.4G 接收器是两个 USB 设备：\n"
+                                    "有线直连 VID_A8A4、2.4G 接收器 VID_A8A5，插线时有线优先。")
         c1.addWidget(self.lbl_ms_conn)
         self.lbl_ms_ver = QLabel("固件：—")
         self.lbl_ms_ver.setObjectName("muted")
@@ -2938,17 +2944,38 @@ class MainWindow(QWidget):
         self.lbl_ms_model.setText("%s · %s" % (info["model"], info["serial"]
                                                if info["serial"] != "—" else "未读取"))
         self.lbl_ms_ver.setText("固件：%s" % info["version"])
+        if info["found"]:
+            self.lbl_ms_conn.setText("通道：VID_%04X / PID_%04X / Page 0xFF01（%s）"
+                                     % (info["vid"], info["pid"], info["mode"]))
+        else:
+            self.lbl_ms_conn.setText("通道：未连接（无线 A8A5 / 有线 A8A4）")
         if info["battery"] is None:
             self.lbl_ms_batt.setText("电量：—")
+            self.lbl_ms_batt.setStyleSheet("")
+            self.lbl_ms_batt.setToolTip("鼠标的供电信息要读一次配置才会有")
         else:
-            self.lbl_ms_batt.setText("电量：%d%%%s" % (info["battery"],
-                                                     "（充电中）" if info["charge"] else ""))
+            b = int(info["battery"])
+            chg = "（充电中）" if info["charge"] else ""
+            if b >= 100 and not info["charge"]:
+                # 这把鼠标的固件对 0x30 电量查询恒定回 100、充电位恒定 0，
+                # 官方网页驱动读到的也是同一个值（它甚至拿 100 当兜底默认值），
+                # 所以这里不装作是实测电量。
+                self.lbl_ms_batt.setText("电量：100%%（固件固定值）%s" % chg)
+                self.lbl_ms_batt.setStyleSheet("color:#ffc44d;")
+                self.lbl_ms_batt.setToolTip(
+                    "实测本机 M3 的固件对电量查询恒返回 100、充电位恒 0：\n"
+                    "无线（接收器 2.0.x）和有线（本体 V3.1.x）读到的都是 100，官方网页驱动也是 100。\n"
+                    "判断真实电量请看鼠标自身的指示灯；换了会正确回报的固件/型号，这里会自动显示真实百分比。")
+            else:
+                self.lbl_ms_batt.setText("电量：%d%%%s" % (b, chg))
+                self.lbl_ms_batt.setStyleSheet("")
+                self.lbl_ms_batt.setToolTip("")
         if info["connected"]:
             self.lbl_ms_state.setText("状态：已接管厂商通道，可读写")
         elif info["found"]:
-            self.lbl_ms_state.setText("状态：已发现接收器，尚未写入（点「读取鼠标配置」）")
+            self.lbl_ms_state.setText("状态：已发现鼠标（%s），尚未读写（点「读取鼠标配置」）" % info["mode"])
         else:
-            self.lbl_ms_state.setText("状态：%s" % (info["error"] or "未发现鼠标接收器"))
+            self.lbl_ms_state.setText("状态：%s" % (info["error"] or "未发现鼠标"))
         dpi = list(info["dpi"] or [])
         for i, sp in enumerate(self._ms_dpi_spins):
             v = dpi[i] if i < len(dpi) else 1000
@@ -3057,6 +3084,7 @@ class MainWindow(QWidget):
             self.lbl_kb_model.setText("未检测到键盘")
             self.lbl_kb_path.setText("HID 通道：—")
         self.lbl_kb_conn.setText("连接方式：%s" % info["conn"])
+        self._kb_paint_batt(info.get("batt"), info.get("batt_ts"))
         if info["connected"]:
             st = "状态：已连接，可下发灯效"
             if info["last_ok"]:
@@ -3092,6 +3120,39 @@ class MainWindow(QWidget):
             self._kb_speed_label(v2)
         if info["error"]:
             self.lbl_kb_msg.setText("上次错误：%s" % info["error"])
+
+    def _kb_paint_batt(self, v, ts=0):
+        """电量行：有值时统一红色显示，30% 以下转黄提醒、15% 以下加提示"""
+        stale = bool(ts) and (time.time() - ts) > 120
+        if v is None or stale:
+            self.lbl_kb_batt.setText("电量：—" if v is None else "电量：— (%d%% 是旧值)" % int(v))
+            if getattr(self, "_kb_batt_style", None) != "":
+                self.lbl_kb_batt.setStyleSheet("")
+                self._kb_batt_style = ""
+            if stale:
+                self.lbl_kb_batt.setToolTip("已经 2 分钟没有收到键盘上报，可能已断连或休眠")
+            return
+        try:
+            n = max(0, min(100, int(v)))
+        except Exception:
+            n = 0
+        txt = "电量：%d%%" % n
+        # 默认就是红字，低电量再加深一点更醒目
+        style = "color:#ff5b5b;"
+        if n <= 15:
+            style = "color:#ff3b3b; font-weight:600;"
+            txt += " · 电量偏低，建议插线"
+        elif n <= 30:
+            style = "color:#ff7a45;"
+        if self.lbl_kb_batt.text() != txt:
+            self.lbl_kb_batt.setText(txt)
+        if getattr(self, "_kb_batt_style", None) != style:
+            self.lbl_kb_batt.setStyleSheet(style)
+            self._kb_batt_style = style
+        if ts:
+            self.lbl_kb_batt.setToolTip(
+                "键盘每 5.5 秒主动上报一次电量 · 最近一次 %s"
+                % time.strftime("%H:%M:%S", time.localtime(ts)))
 
     def _kb_bri_label(self, v):
         lv = max(0, min(3, int(round(v / 33.0))))
@@ -4984,7 +5045,12 @@ class MainWindow(QWidget):
     def _sync_autostart(self):
         try:
             from core import autostart
-            self.sw_auto.setChecked(bool(autostart.is_enabled()))
+            on = bool(autostart.is_enabled())
+            self.sw_auto.setChecked(on)
+            if on:
+                # 旧版本写的是 "exe --minimized"（登录后只出托盘，Win11 还会把图标折叠），
+                # 这里延迟到界面起来之后再检查并就地改写，避免拖慢启动。
+                QTimer.singleShot(1500, lambda: autostart.ensure_current())
         except Exception:
             pass
 
@@ -5251,6 +5317,7 @@ class MainWindow(QWidget):
         try:
             if getattr(self, "kbd_page", None) is not None \
                     and self.tabs.currentWidget() is self.kbd_page:
+                self.kbd.ensure_open()
                 self._kb_sync_ui()
         except Exception:
             pass
@@ -5518,7 +5585,7 @@ def _asset_path(name):
     return os.path.join(BASE_DIR, "assets", name)
 
 
-ABOUT_VERSION = "1.7.0"
+ABOUT_VERSION = "1.7.3"
 ABOUT_FEATS = [
     "6 套皮肤，页脚下拉即换：ROG 红黑 / 冰川蓝 / 星云紫 / 翡翠绿 / 琥珀橙 / 极简钢灰",
     "5 路独立特效 + 总亮度 / 总速度 / 联排 / 帧率；6 个情景模式一键换整套风格；灯效轮播、过热守护",

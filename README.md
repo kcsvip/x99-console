@@ -18,6 +18,7 @@ Windows 桌面 ARGB 灯控与硬件监控软件。原生 Qt（PySide6）界面�
 - **ROG 式四件套**：屏幕氛围同步 · 音乐律动 · 温度 / 负载联动 · 场景自动化（夜间模式 / 程序联动 / 全局快捷键）
 - **系统监控面板**：CPU / 主板 / 内存 / 硬盘 / 显卡等多项指标，带动态状态条
 - **多品牌显卡支持**：显卡占用、温度、风扇、功耗、核心频率、显存自动识别——NVIDIA（`nvidia-smi`）、Intel Arc（IGCL / `ControlLib.dll`）、其他品牌走 DXGI + PDH 通用接口兜底，换卡不用改代码
+- **外设联动**：键盘灯效（联想极光 GK10 98W 私有协议，20 种模式 × 8 个色位 × 4 档亮度，支持色位校准与跟随主板主色）与**键盘电量读取**（解析键盘每 5.5 秒主动上报的心跳帧）；鼠标（SMAILWOLF M3）读固件版本、电量、DPI、回报率与灯效
 - **风扇调速**：各路手动百分比 / 交回 BIOS，**配置持久化到本地档案，重启后自动还原**；写后验证转速是否真的变化
 - **系统级控制**：性能模式（节能 / 平衡 / 高性能 / 卓越性能）· CPU 限频 · WiFi / 蓝牙开关 · 小键盘开关
 - **托盘常驻**：单实例互斥量，重复双击只把已有窗口拉到前台；关窗收进托盘，灯效继续
@@ -34,8 +35,8 @@ Windows 桌面 ARGB 灯控与硬件监控软件。原生 Qt（PySide6）界面�
 | ![主界面](docs/screenshot-main.png) | ![系统监控](docs/screenshot-monitor.png) |
 | 情景与守护 | 硬件与控制 |
 | ![情景与守护](docs/screenshot-scene.png) | ![硬件与控制](docs/screenshot-hardware.png) |
-| 托盘右键菜单 |  |
-| ![托盘菜单](docs/screenshot-tray.png) |  |
+| 托盘右键菜单 | 键盘灯效与电量 |
+| ![托盘菜单](docs/screenshot-tray.png) | ![键盘灯效](docs/screenshot-keyboard.png) |
 
 ## 目录结构
 

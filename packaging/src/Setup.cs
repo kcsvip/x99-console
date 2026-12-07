@@ -8,7 +8,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
-using Microsoft.Win32;
+using Microsoft.Win32;
 using System.Threading;
 
 namespace LightDeckSetup
@@ -19,7 +19,7 @@ namespace LightDeckSetup
         public const string AppTitle = "X99 控制台 · ARGB 灯效控制台";
         public const string AppExe = "X99控制台.exe";
         public const string UninstExe = "卸载X99控制台.exe";
-        public const string AppVersion = "1.7.0";
+        public const string AppVersion = "1.7.3";
         public const string Publisher = "自用 · 为本机精粤 X99M GAMING D3/ARGB 主板编写";
         public const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\X99控制台";
 
@@ -207,13 +207,16 @@ namespace LightDeckSetup
 
         public static void MakeShortcut(string linkPath, string target, string arguments, string workDir, string icon)
         {
+            if (arguments == null) arguments = "";
+            // CreateShortcut 打开已存在的 .lnk 时是读进来的，没显式赋值的字段会保留旧值，
+            // 所以 Arguments / WindowStyle 必须每次都写死，否则旧的 --minimized 会一直赖着不走。
             string script =
                 "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(" + Q(linkPath) + "); " +
                 "$s.TargetPath = " + Q(target) + "; " +
+                "$s.Arguments = " + Q(arguments) + "; " +
+                "$s.WindowStyle = " + (arguments.Length > 0 ? "7" : "1") + "; " +
                 "$s.WorkingDirectory = " + Q(workDir) + "; " +
                 "$s.Description = " + Q(AppTitle) + "; ";
-            if (arguments != null && arguments.Length > 0)
-                script += "$s.Arguments = " + Q(arguments) + "; $s.WindowStyle = 7; ";
             if (icon != null && icon.Length > 0 && File.Exists(icon))
                 script += "$s.IconLocation = " + Q(icon + ",0") + "; ";
             script += "$s.Save()";
@@ -335,7 +338,7 @@ namespace LightDeckSetup
             }
             else if (Directory.Exists(startDir)) Directory.Delete(startDir, true);
 
-            if (autoStart) MakeShortcut(startupLnk, exe, "--minimized", dir, ico);
+            if (autoStart) MakeShortcut(startupLnk, exe, "", dir, ico);
             else if (File.Exists(startupLnk)) File.Delete(startupLnk);
 
             WriteUninstallInfo(dir);
@@ -483,7 +486,7 @@ namespace LightDeckSetup
 
             _desktop = MakeCheck("创建桌面快捷方式", true, 30, 392);
             _startMenu = MakeCheck("添加到开始菜单", true, 30, 418);
-            _autoStart = MakeCheck("开机自动启动（登录后静默在托盘运行，按上次配置还原灯效）", false, 30, 444);
+            _autoStart = MakeCheck("开机自动启动（登录后自动打开控制台，按上次配置还原灯效）", false, 30, 444);
             _runAfter = MakeCheck("安装完成后立即运行", true, 30, 470);
 
             _bar = new ProgressBar();
@@ -785,6 +788,9 @@ namespace LightDeckSetup
                 _bar.Visible = false;
                 _status.ForeColor = COk;
                 _status.Text = "安装完成：" + dir;
+                // 必须先解除 busy，否则 FormClosing 里的拦截会让 Close() 失效，
+                // 窗口卡在"正在安装…"关不掉
+                _busy = false;
                 MessageBox.Show(this, "安装完成。\n\n" +
                     "双击桌面的「X99 控制台」，或从开始菜单启动。\n" +
                     "窗口右上角 × 只是收进托盘；要退出用托盘右键「退出程序」。\n\n" +

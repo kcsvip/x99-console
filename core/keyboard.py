@@ -84,6 +84,14 @@ class Keyboard:
         self.pid = 0
         self.last_error = ""
         self.last_ok = 0.0
+        # 电量：键盘每 5.5 秒在灯效通道上主动发一帧
+        #   AA 55 CC 33 | 0E | <电量 %> | 01 | 00 …
+        self.batt = None
+        self.batt_ts = 0.0
+        self._batt_th = None
+        self._batt_gen = 0
+        self._last_open_try = 0.0
+        self._opened_at = 0.0
         self.state = {
             "mode": 0,
             "brightness": 100,
@@ -155,6 +163,7 @@ class Keyboard:
     def open(self):
         with self.lock:
             self.close()
+            self._last_open_try = time.time()
             if not self.detect():
                 self.last_error = "没找到键盘灯效通道（键盘可能没连上）"
                 return False
@@ -165,19 +174,86 @@ class Keyboard:
                 self._write_raw([0x06, 0x01])       # 握手
                 time.sleep(0.05)
                 self.last_error = ""
+                self._opened_at = time.time()
+                self._start_batt()
                 return True
             except Exception as e:
                 self.dev = None
                 self.last_error = "打开键盘通道失败：%s" % e
                 return False
 
+    def ensure_open(self, every=8.0):
+        """界面刷新时顺手保证通道开着（内部节流，别每秒都去抓设备）"""
+        now = time.time()
+        if self.dev is not None:
+            # 通道开着却迟迟收不到心跳：Windows 的输入报告可能被别的句柄抢先消费，
+            # 这种情况下重开一次句柄通常就能恢复，否则电量会一直空着。
+            if self.batt is None and now - self._opened_at >= 15 \
+                    and now - self._last_open_try >= 20:
+                self.open()
+            return True
+        if now - self._last_open_try < every:
+            return False
+        return self.open()
+
     def close(self):
+        self._batt_gen = getattr(self, "_batt_gen", 0) + 1
         if self.dev is not None:
             try:
                 self.dev.close()
             except Exception:
                 pass
             self.dev = None
+
+    # ---------------------------------------------------------------- 电量
+    def _start_batt(self):
+        # 每开一次通道就换一代线程，旧线程看到代次变了会自己退出，
+        # 不用去 join（那样会卡界面线程）。
+        self._batt_gen = getattr(self, "_batt_gen", 0) + 1
+        gen = self._batt_gen
+        # 非阻塞读：心跳 5.5 秒才来一帧，没必要让读线程长时间占着锁，
+        # 否则拖灯效滑杆时写帧要排队等读超时。
+        try:
+            if self.dev is not None:
+                self.dev.set_nonblocking(True)
+        except Exception:
+            pass
+        th = threading.Thread(target=self._batt_loop, args=(gen,), name="kbd-batt")
+        th.daemon = True
+        th.start()
+        self._batt_th = th
+
+    def _batt_loop(self, gen):
+        """常驻监听键盘上报帧，缓存电量百分比
+
+        键盘大约每 5.5 秒发一帧 AA 55 CC 33 0E <电量> 01 …，
+        第 6 个字节是电量百分比；实测插线充电时该值从 59 一路爬到 85，
+        而灯效模式/亮度/颜色怎么改它都不动，所以认作电量。
+        """
+        while self._batt_gen == gen:
+            dev = self.dev
+            if dev is None:
+                break
+            try:
+                with self.lock:
+                    if self.dev is not dev:
+                        break
+                    r = dev.read(64)
+            except Exception:
+                break
+            if not r:
+                time.sleep(0.05)
+                continue
+            try:
+                b = bytes(bytearray(r))
+            except Exception:
+                continue
+            if len(b) >= 7 and b[0] == 0xAA and b[1] == 0x55 \
+                    and b[2] == 0xCC and b[3] == 0x33 and b[4] == 0x0E:
+                v = b[5]
+                if 0 <= v <= 100:
+                    self.batt = int(v)
+                    self.batt_ts = time.time()
 
     # ---------------------------------------------------------------- 发帧
     def _write_raw(self, payload):
@@ -316,4 +392,6 @@ class Keyboard:
             "error": self.last_error,
             "last_ok": self.last_ok,
             "connected": self.dev is not None,
+            "batt": self.batt,
+            "batt_ts": self.batt_ts,
         }

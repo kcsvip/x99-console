@@ -27,6 +27,13 @@ import hid  # 只用它做设备枚举
 
 VID = 0xA8A5
 PID = 0x2255
+# 这把鼠标是「本体 + 2.4G 接收器」两个 USB 设备，同一颗 PID、VID 差 1：
+#   有线直连 = A8A4:2255（USB MOUSE，固件 V3.1.x）
+#   2.4G     = A8A5:2255（USB Receiver，固件 2.0.x）
+# 插着线时两个设备会同时存在，此时鼠标工作实际走有线，所以 A8A4 优先。
+VID_WIRED = 0xA8A4
+VID_WIRELESS = 0xA8A5
+VID_LIST = (VID_WIRED, VID_WIRELESS)
 PAGE = 0xFF01
 USAGE = 0x10
 REPORT_ID = 0xF0
@@ -182,6 +189,8 @@ class Mouse(object):
         self.cfg_path = os.path.join(data_dir, "mouse.json")
         self.io = None
         self.path = None
+        self.vid = 0
+        self.mode = ""
         self.detect_note = ""
         self.last_error = ""
         self.last_ok = 0.0
@@ -227,17 +236,28 @@ class Mouse(object):
             pass
 
     # ------------------------------------------------------------ 连接
-    def detect(self):
+    def _probe(self, vids):
+        for vid in vids:
+            for d in hid.enumerate(vid, PID):
+                if (d.get("usage_page") or 0) == PAGE and (d.get("usage") or 0) == USAGE:
+                    return vid, d["path"]
+        return 0, None
+
+    def detect(self, vids=None):
         self.path = None
         try:
-            for d in hid.enumerate(VID, PID):
-                if (d.get("usage_page") or 0) == PAGE and (d.get("usage") or 0) == USAGE:
-                    self.path = d["path"]
-                    break
+            # 有线(A8A4) 优先；没插线才退回 2.4G 接收器(A8A5)
+            vid, path = self._probe(vids or VID_LIST)
+            if path is not None:
+                self.vid = vid
+                self.path = path
+                self.mode = "有线" if vid == VID_WIRED else "2.4G"
         except Exception as e:
             self.detect_note = "枚举失败：%s" % e
         if self.path is None:
-            self.detect_note = "未发现鼠标接收器（A8A5:2255）"
+            self.vid = 0
+            self.mode = ""
+            self.detect_note = "未发现鼠标（无线 A8A5:2255 / 有线 A8A4:2255 都没枚举到）"
             return False
         if isinstance(self.path, bytes):
             self.path = self.path.decode("utf-8", "ignore")
@@ -250,7 +270,14 @@ class Mouse(object):
             self.last_error = self.detect_note
             return False
         io = HidWin(self.path)
-        if not io.open():
+        ok = io.open()
+        if not ok and self.vid == VID_WIRED:
+            # 有线口刚插拔时常常还没就绪，退回 2.4G 接收器再试一次
+            self.io = None
+            if self.detect([VID_WIRELESS]):
+                io = HidWin(self.path)
+                ok = io.open()
+        if not ok:
             self.io = None
             self.last_error = "打不开鼠标通道（%s）" % io.err
             return False
@@ -459,6 +486,9 @@ class Mouse(object):
             "found": self.path is not None,
             "connected": bool(self.io is not None and self.io.h),
             "model": "SMAILWOLF M3",
+            "vid": self.vid or VID,
+            "pid": PID,
+            "mode": self.mode or "—",
             "version": s.get("version") or "—",
             "serial": s.get("serial") or "—",
             "battery": s.get("battery"),
